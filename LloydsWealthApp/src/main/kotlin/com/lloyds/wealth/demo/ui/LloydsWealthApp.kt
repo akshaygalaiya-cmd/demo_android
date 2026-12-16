@@ -1,8 +1,10 @@
 package com.lloyds.wealth.demo.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -27,6 +30,8 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
@@ -47,6 +52,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
@@ -55,8 +61,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lloyds.wealth.demo.core.Fund
+import com.lloyds.wealth.demo.core.KidChallenge
 import com.lloyds.wealth.demo.core.Money
 import com.lloyds.wealth.demo.core.OrderError
+import com.lloyds.wealth.demo.core.OrderRequest
 import com.lloyds.wealth.demo.core.OrderService
 import com.lloyds.wealth.demo.core.PlacedOrder
 import com.lloyds.wealth.demo.core.Portfolio
@@ -82,7 +90,11 @@ private data class OrderUiState(
     val error: OrderError? = null,
     val invalid: String? = null,
     val incident: String? = null,
+    val kid: KidUiState? = null,
 )
+
+/** "Before you invest" sheet (CTL-WM-207); [expired] shows the inline kid-error with the fresh disclosure. */
+private data class KidUiState(val challenge: KidChallenge, val acknowledged: Boolean = false, val expired: Boolean = false)
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -110,19 +122,18 @@ fun LloydsWealthApp(service: OrderService, reporter: FailureReporter, config: Re
         }
     }
 
-    val confirm: () -> Unit = confirm@{
-        val current = portfolio ?: return@confirm
-        val order = current.readyToInvest
-        orderState = OrderUiState(busy = true)
+    fun submit(order: OrderRequest, kid: KidUiState?, call: () -> PlacedOrder) {
+        orderState = OrderUiState(busy = true, kid = kid)
         scope.launch {
             try {
-                placed = withContext(Dispatchers.IO) { service.placeOrder(order) }
+                placed = withContext(Dispatchers.IO) { call() }
                 orderState = OrderUiState()
                 route = Route.Placed
             } catch (error: OrderError) {
                 when (error.kind) {
+                    OrderError.Kind.KID_REQUIRED -> orderState = OrderUiState(kid = KidUiState(error.challenge!!, expired = error.isDisclosureInvalid))
                     OrderError.Kind.INVALID -> orderState = OrderUiState(invalid = error.message)
-                    OrderError.Kind.UNAVAILABLE -> { orderState = OrderUiState(); toast = "No connection. Try again." }
+                    OrderError.Kind.UNAVAILABLE -> { orderState = OrderUiState(kid = kid); toast = "No connection. Try again." }
                     OrderError.Kind.REJECTED -> {
                         orderState = OrderUiState(error = error)
                         val outcome = withContext(Dispatchers.IO) { reporter.report(error, order) }
@@ -134,6 +145,10 @@ fun LloydsWealthApp(service: OrderService, reporter: FailureReporter, config: Re
             }
         }
     }
+    val confirm: () -> Unit = { portfolio?.readyToInvest?.let { order -> submit(order, null) { service.placeOrder(order) } } }
+    val confirmKid: () -> Unit = { orderState.kid?.let { kid -> submit(kid.challenge.order, kid) { service.placeOrder(kid.challenge) } } }
+    val cancelKid: () -> Unit = { if (!orderState.busy) orderState = OrderUiState() }
+    BackHandler(enabled = orderState.kid != null, onBack = cancelKid)
 
     Box(
         Modifier
@@ -162,6 +177,14 @@ fun LloydsWealthApp(service: OrderService, reporter: FailureReporter, config: Re
                 }
                 TabBar(tab) { tab = it }
             }
+        }
+        orderState.kid?.takeIf { loggedOn && route == Route.Review }?.let { kid ->
+            KidSheet(
+                kid, orderState.busy,
+                onAcknowledge = { orderState = orderState.copy(kid = kid.copy(acknowledged = it)) },
+                onConfirm = confirmKid,
+                onCancel = cancelKid,
+            )
         }
         toast?.let {
             Text(
@@ -463,6 +486,53 @@ private fun ReviewOrderScreen(
             state.invalid?.let { Text(it, color = LW.Red, fontSize = 14.sp, modifier = Modifier.testTag("order-invalid")) }
             PrimaryButton(if (state.busy) "Placing order…" else "Confirm order", "confirm-order", enabled = !state.busy, onClick = onConfirm)
             LinkButton("Cancel", "cancel", onClick = onBack)
+        }
+    }
+}
+
+@Composable
+private fun KidSheet(state: KidUiState, busy: Boolean, onAcknowledge: (Boolean) -> Unit, onConfirm: () -> Unit, onCancel: () -> Unit) {
+    val disclosure = state.challenge.disclosure
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(LW.Card)
+                .verticalScroll(rememberScrollState()).padding(20.dp).testTag("kid-sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(Modifier.align(Alignment.CenterHorizontally).size(width = 40.dp, height = 4.dp).background(LW.Line, RoundedCornerShape(2.dp)))
+            Text("Before you invest", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = LW.Ink)
+            Text("Please read the Key Information Document for ${disclosure.fundName} before you place this order.", color = LW.Soft, fontSize = 14.sp)
+            Row(
+                Modifier.fillMaxWidth().background(LW.Page, RoundedCornerShape(12.dp)).padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("📄", fontSize = 22.sp)
+                Column {
+                    Text(disclosure.documentTitle, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = LW.Ink)
+                    Text("Version ${disclosure.kidVersion}", color = LW.Soft, fontSize = 13.sp)
+                }
+            }
+            Text("Risk indicator ${disclosure.riskIndicator} of 7 · ${disclosure.costsSummary}", color = LW.Ink, fontSize = 14.sp)
+            Row(
+                Modifier.fillMaxWidth()
+                    .toggleable(value = state.acknowledged, enabled = !busy, role = Role.Checkbox, onValueChange = onAcknowledge)
+                    .testTag("kid-acknowledge"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(checked = state.acknowledged, onCheckedChange = null, enabled = !busy, colors = CheckboxDefaults.colors(checkedColor = LW.Brand))
+                Spacer(Modifier.width(10.dp))
+                Text("I have read the Key Information Document", color = LW.Ink, fontSize = 15.sp)
+            }
+            if (state.expired) {
+                Text("This document has been updated or has expired. Please review it again.", color = LW.Red, fontSize = 14.sp, modifier = Modifier.testTag("kid-error"))
+            }
+            PrimaryButton("Confirm and invest", "kid-confirm", enabled = state.acknowledged && !busy, onClick = onConfirm)
+            LinkButton("Cancel", "kid-cancel", onClick = onCancel)
         }
     }
 }

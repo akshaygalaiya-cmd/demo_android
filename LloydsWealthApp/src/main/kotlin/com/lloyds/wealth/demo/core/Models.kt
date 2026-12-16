@@ -31,6 +31,23 @@ data class Payment(val id: String, val payee: String, val date: String, val amou
 
 data class OrderRequest(val accountId: String, val isin: String, val amountPence: Long)
 
+/** CTL-WM-207 Key Information Document disclosure returned with a 403 by the orders API. */
+data class KidDisclosure(
+    val isin: String,
+    val fundName: String,
+    val kidVersion: String,
+    val documentTitle: String,
+    val riskIndicator: Int,
+    val costsSummary: String,
+    val token: String,
+)
+
+/**
+ * A disclosure bound to the exact order it was issued for. Acknowledging it resubmits that order only,
+ * so a token can never be sent for another fund, account or amount.
+ */
+class KidChallenge internal constructor(val order: OrderRequest, val disclosure: KidDisclosure)
+
 data class Portfolio(
     val client: Client,
     val totalWealthPence: Long,
