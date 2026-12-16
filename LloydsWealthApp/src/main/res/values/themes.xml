@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.LloydsWealth" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#FF024731</item>
+        <item name="android:navigationBarColor">#FFFFFFFF</item>
+        <item name="android:windowBackground">@android:color/white</item>
+    </style>
+</resources>
