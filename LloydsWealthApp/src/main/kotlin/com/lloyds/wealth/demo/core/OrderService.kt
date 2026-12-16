@@ -7,8 +7,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * kind INVALID (inline, user can fix), REJECTED (unexpected backend rejection: a platform
- * failure that is reported) or UNAVAILABLE (connectivity, stays local). Mirrors OrderError on web and iOS.
+ * kind INVALID (inline, user can fix), DISCLOSURE_REQUIRED (CTL-WM-207: show the KID step with [disclosure]),
+ * REJECTED (unexpected backend rejection: a platform failure that is reported) or UNAVAILABLE (connectivity,
+ * stays local). Mirrors OrderError on web and iOS.
  */
 class OrderError(
     val kind: Kind,
@@ -16,8 +17,9 @@ class OrderError(
     val backendCode: String = "",
     val backendRequestId: String = "",
     detail: String = "",
+    val disclosure: KidDisclosure? = null,
 ) : Exception(detail.ifEmpty { "$CLIENT_ERROR_CODE: order rejected (${backendCode.ifEmpty { kind.name }})" }) {
-    enum class Kind { INVALID, REJECTED, UNAVAILABLE }
+    enum class Kind { INVALID, DISCLOSURE_REQUIRED, REJECTED, UNAVAILABLE }
 
     val isPlatformFailure: Boolean get() = kind == Kind.REJECTED && backendRequestId.isNotEmpty()
 
@@ -25,6 +27,8 @@ class OrderError(
 
     companion object {
         const val CLIENT_ERROR_CODE = "LWM-ORD-4031"
+        const val KID_ACKNOWLEDGEMENT_REQUIRED = "KID_ACKNOWLEDGEMENT_REQUIRED"
+        const val DISCLOSURE_TOKEN_INVALID = "DISCLOSURE_TOKEN_INVALID"
     }
 }
 
@@ -65,14 +69,20 @@ class OrderService(
         )
     }
 
-    /** Places a BUY order; returns the accepted order or throws [OrderError]. */
-    fun placeOrder(order: OrderRequest): PlacedOrder {
+    /**
+     * Places a BUY order; returns the accepted order or throws [OrderError]. [acknowledged] is the KID the client
+     * has read; its token is only sent when it was issued for this exact order (account, ISIN, amount).
+     */
+    fun placeOrder(order: OrderRequest, acknowledged: KidDisclosure? = null): PlacedOrder {
         val payload = JSONObject()
             .put("accountId", order.accountId)
             .put("isin", order.isin)
             .put("side", "BUY")
             .put("amountPence", order.amountPence)
             .put("channel", CHANNEL)
+        if (acknowledged != null && acknowledged.order == order) {
+            payload.put("kidAcknowledgement", JSONObject().put("kidVersion", acknowledged.kidVersion).put("disclosureToken", acknowledged.token))
+        }
         val response = try {
             transport.execute(HttpRequest("POST", "$baseUrl/api/wealth/orders", JSON_HEADERS, payload.toString()))
         } catch (exception: Exception) {
@@ -86,8 +96,19 @@ class OrderService(
                 placed.getDouble("estimatedUnits"), placed.getString("settlement"),
             )
         }
+        val code = body.optString("code")
+        val disclosure = body.optJSONObject("disclosure")
+        if (response.statusCode == 403 && disclosure != null && (code == OrderError.KID_ACKNOWLEDGEMENT_REQUIRED || code == OrderError.DISCLOSURE_TOKEN_INVALID)) {
+            throw OrderError(
+                OrderError.Kind.DISCLOSURE_REQUIRED, response.statusCode, code, body.optString("requestId"), body.optString("error"),
+                KidDisclosure(
+                    order, disclosure.getString("fundName"), disclosure.getString("kidVersion"), disclosure.getString("documentTitle"),
+                    disclosure.getInt("riskIndicator"), disclosure.getString("costsSummary"), disclosure.getString("token"),
+                ),
+            )
+        }
         val kind = if (response.statusCode == 400 || response.statusCode == 422) OrderError.Kind.INVALID else OrderError.Kind.REJECTED
-        throw OrderError(kind, response.statusCode, body.optString("code"), body.optString("requestId"), body.optString("error"))
+        throw OrderError(kind, response.statusCode, code, body.optString("requestId"), body.optString("error"))
     }
 
     private fun get(path: String): String {

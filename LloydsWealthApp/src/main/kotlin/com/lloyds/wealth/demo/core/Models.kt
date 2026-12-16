@@ -31,6 +31,20 @@ data class Payment(val id: String, val payee: String, val date: String, val amou
 
 data class OrderRequest(val accountId: String, val isin: String, val amountPence: Long)
 
+/**
+ * CTL-WM-207 Key Information Document disclosure from a 403 KID_ACKNOWLEDGEMENT_REQUIRED or
+ * DISCLOSURE_TOKEN_INVALID response. The single-use [token] is bound to the [order] it was issued for.
+ */
+data class KidDisclosure(
+    val order: OrderRequest,
+    val fundName: String,
+    val kidVersion: String,
+    val documentTitle: String,
+    val riskIndicator: Int,
+    val costsSummary: String,
+    val token: String,
+)
+
 data class Portfolio(
     val client: Client,
     val totalWealthPence: Long,
