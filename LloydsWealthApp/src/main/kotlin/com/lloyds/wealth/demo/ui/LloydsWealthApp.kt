@@ -503,6 +503,7 @@ private fun BoxScope.KidSheet(
             .fillMaxWidth()
             .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
             .background(LW.Card)
+            .verticalScroll(rememberScrollState())
             .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 20.dp)
             .testTag("kid-sheet"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
