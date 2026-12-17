@@ -477,7 +477,7 @@ private fun ReviewOrderScreen(
                     state.incident?.let { Text("Incident $it", color = LW.Soft, fontSize = 13.sp, modifier = Modifier.testTag("incident-ref")) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SecondaryButton("Retry", "retry", Modifier.weight(1f), onConfirm)
-                        LinkButton("Dismiss", "dismiss", Modifier.weight(1f), onDismiss)
+                        LinkButton("Dismiss", "dismiss", Modifier.weight(1f), onClick = onDismiss)
                     }
                 }
             }
