@@ -8,7 +8,8 @@ import org.json.JSONObject
 
 /**
  * kind INVALID (inline, user can fix), REJECTED (unexpected backend rejection: a platform
- * failure that is reported) or UNAVAILABLE (connectivity, stays local). Mirrors OrderError on web and iOS.
+ * failure that is reported), UNAVAILABLE (connectivity, stays local) or KID_REQUIRED (CTL-WM-207: show the
+ * KID sheet with [kidChallenge], never reported). Mirrors OrderError on web and iOS.
  */
 class OrderError(
     val kind: Kind,
@@ -16,15 +17,20 @@ class OrderError(
     val backendCode: String = "",
     val backendRequestId: String = "",
     detail: String = "",
+    val kidChallenge: KidChallenge? = null,
 ) : Exception(detail.ifEmpty { "$CLIENT_ERROR_CODE: order rejected (${backendCode.ifEmpty { kind.name }})" }) {
-    enum class Kind { INVALID, REJECTED, UNAVAILABLE }
+    enum class Kind { INVALID, REJECTED, UNAVAILABLE, KID_REQUIRED }
 
     val isPlatformFailure: Boolean get() = kind == Kind.REJECTED && backendRequestId.isNotEmpty()
+
+    val isDisclosureInvalid: Boolean get() = kind == Kind.KID_REQUIRED && backendCode == DISCLOSURE_TOKEN_INVALID
 
     val reference: String get() = if (backendRequestId.isEmpty()) CLIENT_ERROR_CODE else "$CLIENT_ERROR_CODE · Ref: $backendRequestId"
 
     companion object {
         const val CLIENT_ERROR_CODE = "LWM-ORD-4031"
+        const val KID_ACKNOWLEDGEMENT_REQUIRED = "KID_ACKNOWLEDGEMENT_REQUIRED"
+        const val DISCLOSURE_TOKEN_INVALID = "DISCLOSURE_TOKEN_INVALID"
     }
 }
 
@@ -66,13 +72,27 @@ class OrderService(
     }
 
     /** Places a BUY order; returns the accepted order or throws [OrderError]. */
-    fun placeOrder(order: OrderRequest): PlacedOrder {
+    fun placeOrder(order: OrderRequest): PlacedOrder = submit(order, null)
+
+    /** Resubmits the identical order with the acknowledgement for the disclosure issued for it (CTL-WM-207). */
+    fun placeOrder(challenge: KidChallenge): PlacedOrder {
+        require(challenge.disclosure.isin == challenge.order.isin) { "Disclosure ${challenge.disclosure.isin} was not issued for ${challenge.order.isin}" }
+        return submit(challenge.order, challenge.disclosure)
+    }
+
+    private fun submit(order: OrderRequest, acknowledged: KidDisclosure?): PlacedOrder {
         val payload = JSONObject()
             .put("accountId", order.accountId)
             .put("isin", order.isin)
             .put("side", "BUY")
             .put("amountPence", order.amountPence)
             .put("channel", CHANNEL)
+        if (acknowledged != null) {
+            payload.put(
+                "kidAcknowledgement",
+                JSONObject().put("kidVersion", acknowledged.kidVersion).put("disclosureToken", acknowledged.token),
+            )
+        }
         val response = try {
             transport.execute(HttpRequest("POST", "$baseUrl/api/wealth/orders", JSON_HEADERS, payload.toString()))
         } catch (exception: Exception) {
@@ -86,8 +106,25 @@ class OrderService(
                 placed.getDouble("estimatedUnits"), placed.getString("settlement"),
             )
         }
+        val code = body.optString("code")
+        val disclosure = if (response.statusCode == 403 && code in KID_CODES) parseDisclosure(body.optJSONObject("disclosure")) else null
+        if (disclosure != null) {
+            throw OrderError(
+                OrderError.Kind.KID_REQUIRED, response.statusCode, code, body.optString("requestId"), body.optString("error"),
+                kidChallenge = KidChallenge(order, disclosure),
+            )
+        }
         val kind = if (response.statusCode == 400 || response.statusCode == 422) OrderError.Kind.INVALID else OrderError.Kind.REJECTED
-        throw OrderError(kind, response.statusCode, body.optString("code"), body.optString("requestId"), body.optString("error"))
+        throw OrderError(kind, response.statusCode, code, body.optString("requestId"), body.optString("error"))
+    }
+
+    private fun parseDisclosure(json: JSONObject?): KidDisclosure? = json?.let {
+        runCatching {
+            KidDisclosure(
+                it.getString("isin"), it.getString("fundName"), it.getString("kidVersion"), it.getString("documentTitle"),
+                it.getInt("riskIndicator"), it.getString("costsSummary"), it.getString("token"),
+            )
+        }.getOrNull()
     }
 
     private fun get(path: String): String {
@@ -100,6 +137,7 @@ class OrderService(
 
     companion object {
         const val CHANNEL = "lloyds-wealth-android"
+        private val KID_CODES = setOf(OrderError.KID_ACKNOWLEDGEMENT_REQUIRED, OrderError.DISCLOSURE_TOKEN_INVALID)
         private val JSON_HEADERS = mapOf("Content-Type" to "application/json", "Accept" to "application/json")
     }
 }
