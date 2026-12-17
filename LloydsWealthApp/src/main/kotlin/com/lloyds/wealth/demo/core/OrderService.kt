@@ -7,8 +7,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * kind INVALID (inline, user can fix), KID_REQUIRED (CTL-WM-207: show the KID sheet with [disclosure]), REJECTED (unexpected backend rejection: a platform
- * failure that is reported) or UNAVAILABLE (connectivity, stays local). Mirrors OrderError on web and iOS.
+ * kind INVALID (inline, user can fix), KID_REQUIRED (CTL-WM-207: show the KID sheet with [disclosure], never reported),
+ * REJECTED (unexpected backend rejection: a platform failure that is reported) or UNAVAILABLE (connectivity, stays
+ * local). Mirrors OrderError on web and iOS.
  */
 class OrderError(
     val kind: Kind,
