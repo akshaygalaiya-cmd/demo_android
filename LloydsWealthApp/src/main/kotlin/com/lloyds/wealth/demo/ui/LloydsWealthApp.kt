@@ -245,8 +245,8 @@ private fun SecondaryButton(text: String, tag: String, modifier: Modifier = Modi
 }
 
 @Composable
-private fun LinkButton(text: String, tag: String, modifier: Modifier = Modifier.fillMaxWidth(), onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = modifier.testTag(tag)) { Text(text, fontWeight = FontWeight.Bold, color = LW.Brand, fontSize = 16.sp) }
+private fun LinkButton(text: String, tag: String, modifier: Modifier = Modifier.fillMaxWidth(), enabled: Boolean = true, onClick: () -> Unit) {
+    TextButton(onClick = onClick, enabled = enabled, modifier = modifier.testTag(tag)) { Text(text, fontWeight = FontWeight.Bold, color = LW.Brand, fontSize = 16.sp) }
 }
 
 @Composable
@@ -537,7 +537,7 @@ private fun BoxScope.KidSheet(
             Text("This document has been updated or has expired. Please review it again.", color = LW.Red, fontSize = 14.sp, modifier = Modifier.testTag("kid-error"))
         }
         PrimaryButton("Confirm and invest", "kid-confirm", enabled = state.kidAcknowledged && !state.busy, onClick = onConfirm)
-        LinkButton("Cancel", "kid-cancel", onClick = onCancel)
+        LinkButton("Cancel", "kid-cancel", enabled = !state.busy, onClick = onCancel)
     }
 }
 
