@@ -167,7 +167,7 @@ fun LloydsWealthApp(service: OrderService, reporter: FailureReporter, config: Re
         submit(current.challenge.order, current.challenge)
     }
 
-    BackHandler(enabled = kid?.busy == false) { kid = null }
+    BackHandler(enabled = kid != null) { if (kid?.busy == false) kid = null }
 
     Box(
         Modifier
