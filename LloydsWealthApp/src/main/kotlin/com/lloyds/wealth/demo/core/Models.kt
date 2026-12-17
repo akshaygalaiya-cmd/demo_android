@@ -31,6 +31,17 @@ data class Payment(val id: String, val payee: String, val date: String, val amou
 
 data class OrderRequest(val accountId: String, val isin: String, val amountPence: Long)
 
+/** CTL-WM-207 disclosure from a 403 response; [token] is single-use and bound to [issuedFor]. */
+data class KidDisclosure(
+    val issuedFor: OrderRequest,
+    val fundName: String,
+    val kidVersion: String,
+    val documentTitle: String,
+    val riskIndicator: Int,
+    val costsSummary: String,
+    val token: String,
+)
+
 data class Portfolio(
     val client: Client,
     val totalWealthPence: Long,
