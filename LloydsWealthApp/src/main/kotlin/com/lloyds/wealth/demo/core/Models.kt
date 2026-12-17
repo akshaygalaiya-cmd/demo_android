@@ -41,6 +41,24 @@ data class Portfolio(
     val payments: List<Payment>,
 )
 
+/** `disclosure` from a 403 KID response (CTL-WM-207); [token] is single-use and bound to one order. */
+data class KidDisclosure(
+    val isin: String,
+    val fundName: String,
+    val kidVersion: String,
+    val documentTitle: String,
+    val riskIndicator: Int,
+    val costsSummary: String,
+    val token: String,
+)
+
+/** A KID step for exactly the order the disclosure was issued for. Confirming resubmits [order] unchanged. */
+data class KidChallenge(val order: OrderRequest, val disclosure: KidDisclosure) {
+    init {
+        require(order.isin == disclosure.isin) { "Disclosure for ${disclosure.isin} cannot acknowledge an order for ${order.isin}" }
+    }
+}
+
 data class PlacedOrder(
     val orderId: String,
     val fundName: String,
