@@ -8,7 +8,8 @@ import org.json.JSONObject
 
 /**
  * kind INVALID (inline, user can fix), REJECTED (unexpected backend rejection: a platform
- * failure that is reported) or UNAVAILABLE (connectivity, stays local). Mirrors OrderError on web and iOS.
+ * failure that is reported), UNAVAILABLE (connectivity, stays local) or DISCLOSURE_REQUIRED (CTL-WM-207:
+ * show the KID sheet with [disclosure], never reported). Mirrors OrderError on web and iOS.
  */
 class OrderError(
     val kind: Kind,
@@ -16,8 +17,9 @@ class OrderError(
     val backendCode: String = "",
     val backendRequestId: String = "",
     detail: String = "",
+    val disclosure: KidDisclosure? = null,
 ) : Exception(detail.ifEmpty { "$CLIENT_ERROR_CODE: order rejected (${backendCode.ifEmpty { kind.name }})" }) {
-    enum class Kind { INVALID, REJECTED, UNAVAILABLE }
+    enum class Kind { INVALID, REJECTED, UNAVAILABLE, DISCLOSURE_REQUIRED }
 
     val isPlatformFailure: Boolean get() = kind == Kind.REJECTED && backendRequestId.isNotEmpty()
 
@@ -25,6 +27,8 @@ class OrderError(
 
     companion object {
         const val CLIENT_ERROR_CODE = "LWM-ORD-4031"
+        const val KID_ACKNOWLEDGEMENT_REQUIRED = "KID_ACKNOWLEDGEMENT_REQUIRED"
+        const val DISCLOSURE_TOKEN_INVALID = "DISCLOSURE_TOKEN_INVALID"
     }
 }
 
@@ -65,14 +69,21 @@ class OrderService(
         )
     }
 
-    /** Places a BUY order; returns the accepted order or throws [OrderError]. */
-    fun placeOrder(order: OrderRequest): PlacedOrder {
+    /**
+     * Places a BUY order; returns the accepted order or throws [OrderError]. Pass the [disclosure] from the
+     * previous 403 to resubmit the identical order with `kidAcknowledgement`; it must have been issued for [order].
+     */
+    fun placeOrder(order: OrderRequest, disclosure: KidDisclosure? = null): PlacedOrder {
+        require(disclosure == null || disclosure.order == order) { "KID disclosure was issued for a different order" }
         val payload = JSONObject()
             .put("accountId", order.accountId)
             .put("isin", order.isin)
             .put("side", "BUY")
             .put("amountPence", order.amountPence)
             .put("channel", CHANNEL)
+        if (disclosure != null) {
+            payload.put(ACKNOWLEDGEMENT_FIELD, JSONObject().put("kidVersion", disclosure.kidVersion).put("disclosureToken", disclosure.token))
+        }
         val response = try {
             transport.execute(HttpRequest("POST", "$baseUrl/api/wealth/orders", JSON_HEADERS, payload.toString()))
         } catch (exception: Exception) {
@@ -86,8 +97,21 @@ class OrderService(
                 placed.getDouble("estimatedUnits"), placed.getString("settlement"),
             )
         }
+        val code = body.optString("code")
+        val issued = body.optJSONObject("disclosure")
+        if (response.statusCode == 403 && (code == OrderError.KID_ACKNOWLEDGEMENT_REQUIRED || code == OrderError.DISCLOSURE_TOKEN_INVALID) && issued != null) {
+            val fresh = runCatching {
+                KidDisclosure(
+                    order, issued.getString("fundName"), issued.getString("documentTitle"), issued.getString("kidVersion"),
+                    issued.getInt("riskIndicator"), issued.getString("costsSummary"), issued.getString("token"),
+                )
+            }.getOrNull()
+            if (fresh != null) {
+                throw OrderError(OrderError.Kind.DISCLOSURE_REQUIRED, 403, code, body.optString("requestId"), body.optString("error"), fresh)
+            }
+        }
         val kind = if (response.statusCode == 400 || response.statusCode == 422) OrderError.Kind.INVALID else OrderError.Kind.REJECTED
-        throw OrderError(kind, response.statusCode, body.optString("code"), body.optString("requestId"), body.optString("error"))
+        throw OrderError(kind, response.statusCode, code, body.optString("requestId"), body.optString("error"))
     }
 
     private fun get(path: String): String {
@@ -100,6 +124,7 @@ class OrderService(
 
     companion object {
         const val CHANNEL = "lloyds-wealth-android"
+        const val ACKNOWLEDGEMENT_FIELD = "kidAcknowledgement"
         private val JSON_HEADERS = mapOf("Content-Type" to "application/json", "Accept" to "application/json")
     }
 }

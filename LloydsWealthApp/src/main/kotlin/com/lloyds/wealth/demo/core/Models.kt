@@ -31,6 +31,20 @@ data class Payment(val id: String, val payee: String, val date: String, val amou
 
 data class OrderRequest(val accountId: String, val isin: String, val amountPence: Long)
 
+/**
+ * CTL-WM-207 pre-trade KID disclosure from a 403 on POST /api/wealth/orders. [order] is the order the backend
+ * issued [token] for; the token is single-use and only ever sent back with that identical order.
+ */
+data class KidDisclosure(
+    val order: OrderRequest,
+    val fundName: String,
+    val documentTitle: String,
+    val kidVersion: String,
+    val riskIndicator: Int,
+    val costsSummary: String,
+    val token: String,
+)
+
 data class Portfolio(
     val client: Client,
     val totalWealthPence: Long,
