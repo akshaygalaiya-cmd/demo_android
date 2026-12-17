@@ -2,7 +2,9 @@
 # Drives Log on → Review order → Confirm order on a running emulator and saves screenshots.
 # Needs the shared orders API on the host (demo_web_app: `npm start`, port 4010) and a booted emulator.
 #   scripts/qa-android.sh                # BASE: expects the LWM-ORD-4031 red card
-#   EXPECT=success scripts/qa-android.sh # FIX: KID sheet → acknowledge → Order placed
+#   EXPECT=success scripts/qa-android.sh # FIX: KID sheet → acknowledge → Order placed (P1)
+#   EXPECT=cancel scripts/qa-android.sh  # FIX: KID sheet → Cancel, no order, no red card (P2)
+#   EXPECT=expired scripts/qa-android.sh # FIX with the API on DISCLOSURE_TTL_SECONDS=1: inline kid-error (P4)
 # Failure reports are always disabled (`--ez disableFailureReports true`).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -36,6 +38,7 @@ tap() {
   return 1
 }
 waitfor() { for _ in $(seq 1 40); do "$ADB" shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true; "$ADB" shell cat /sdcard/ui.xml | grep -q "resource-id=\"$1\"" && return 0; sleep 0.5; done; echo "FAIL: $1 not shown" >&2; return 1; }
+absent() { "$ADB" shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true; ! "$ADB" shell cat /sdcard/ui.xml | grep -q "resource-id=\"$1\"" || { echo "FAIL: $1 shown" >&2; return 1; }; }
 shot() { "$ADB" exec-out screencap -p > "$OUT/$1.png"; echo "saved $OUT/$1.png"; }
 
 tap log-on
@@ -46,9 +49,21 @@ tap confirm-order
 if [ "$EXPECT" = failure ]; then
   waitfor order-error && shot 03-before-failure
   "$ADB" shell cat /sdcard/ui.xml | grep -o 'LWM-ORD-4031 · Ref: [0-9a-f-]*' | head -1
+elif [ "$EXPECT" = cancel ]; then
+  waitfor kid-sheet && shot 03-kid-sheet
+  tap kid-cancel
+  waitfor confirm-order && absent kid-sheet && absent order-error && shot 04-after-kid-cancelled
+elif [ "$EXPECT" = expired ]; then
+  waitfor kid-sheet && shot 03-kid-sheet
+  sleep 2
+  tap kid-acknowledge
+  tap kid-confirm
+  waitfor kid-error && absent order-error && shot 04-after-kid-expired
 else
   waitfor kid-sheet && shot 03-kid-sheet
   tap kid-acknowledge
+  sleep 1 && shot 03b-kid-sheet-acknowledged
   tap kid-confirm
   waitfor order-placed && shot 04-after-order-placed
+  "$ADB" shell cat /sdcard/ui.xml | grep -o 'ORD-[0-9]*' | head -1
 fi
