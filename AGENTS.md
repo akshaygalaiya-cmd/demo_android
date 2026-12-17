@@ -32,6 +32,7 @@ Reports are off unless an alert base URL is configured (`-PlloydsAlertBaseUrl=â€
 `-PlloydsDisableFailureReports=true` or `--ez disableFailureReports true` force them off; `make run` and
 `qa-android.sh` always pass the latter. Validation errors (400/422) stay inline and are never reported.
 
-`OrderService.placeOrder` intentionally does not handle `403 KID_ACKNOWLEDGEMENT_REQUIRED` from the orders API
-release 26.12 (CTL-WM-207); that is the planted LWM-ORD-4031. Only add the KID step when the remediation task asks
-for it (contract: `demo_web_app/.agents/skills/lloyds-wealth-incident-fix/SKILL.md`).
+`403 KID_ACKNOWLEDGEMENT_REQUIRED` / `DISCLOSURE_TOKEN_INVALID` from the orders API release 26.12 (CTL-WM-207) is
+not a platform failure: `OrderService.placeOrder` raises `OrderError.Kind.KID_REQUIRED` with the disclosure, the UI
+shows the "Before you invest" sheet and resubmits the identical order with `kidAcknowledgement` (fix for LWM-ORD-4031,
+contract: `demo_web_app/.agents/skills/lloyds-wealth-incident-fix/SKILL.md`).

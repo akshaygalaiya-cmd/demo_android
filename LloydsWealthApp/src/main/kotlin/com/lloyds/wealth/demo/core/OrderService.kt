@@ -7,7 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * kind INVALID (inline, user can fix), REJECTED (unexpected backend rejection: a platform
+ * kind INVALID (inline, user can fix), KID_REQUIRED (CTL-WM-207: show the KID sheet with [disclosure]), REJECTED (unexpected backend rejection: a platform
  * failure that is reported) or UNAVAILABLE (connectivity, stays local). Mirrors OrderError on web and iOS.
  */
 class OrderError(
@@ -16,8 +16,9 @@ class OrderError(
     val backendCode: String = "",
     val backendRequestId: String = "",
     detail: String = "",
+    val disclosure: KidDisclosure? = null,
 ) : Exception(detail.ifEmpty { "$CLIENT_ERROR_CODE: order rejected (${backendCode.ifEmpty { kind.name }})" }) {
-    enum class Kind { INVALID, REJECTED, UNAVAILABLE }
+    enum class Kind { INVALID, KID_REQUIRED, REJECTED, UNAVAILABLE }
 
     val isPlatformFailure: Boolean get() = kind == Kind.REJECTED && backendRequestId.isNotEmpty()
 
@@ -25,6 +26,8 @@ class OrderError(
 
     companion object {
         const val CLIENT_ERROR_CODE = "LWM-ORD-4031"
+        const val KID_ACKNOWLEDGEMENT_REQUIRED = "KID_ACKNOWLEDGEMENT_REQUIRED"
+        const val DISCLOSURE_TOKEN_INVALID = "DISCLOSURE_TOKEN_INVALID"
     }
 }
 
@@ -65,14 +68,21 @@ class OrderService(
         )
     }
 
-    /** Places a BUY order; returns the accepted order or throws [OrderError]. */
-    fun placeOrder(order: OrderRequest): PlacedOrder {
+    /**
+     * Places a BUY order; returns the accepted order or throws [OrderError]. Pass the [disclosure] the API issued for
+     * this exact order to acknowledge the KID; a disclosure issued for any other order is never sent.
+     */
+    fun placeOrder(order: OrderRequest, disclosure: KidDisclosure? = null): PlacedOrder {
+        require(disclosure == null || disclosure.issuedFor == order) { "KID disclosure was issued for a different order" }
         val payload = JSONObject()
             .put("accountId", order.accountId)
             .put("isin", order.isin)
             .put("side", "BUY")
             .put("amountPence", order.amountPence)
             .put("channel", CHANNEL)
+        disclosure?.let {
+            payload.put("kidAcknowledgement", JSONObject().put("kidVersion", it.kidVersion).put("disclosureToken", it.token))
+        }
         val response = try {
             transport.execute(HttpRequest("POST", "$baseUrl/api/wealth/orders", JSON_HEADERS, payload.toString()))
         } catch (exception: Exception) {
@@ -86,8 +96,30 @@ class OrderService(
                 placed.getDouble("estimatedUnits"), placed.getString("settlement"),
             )
         }
+        val code = body.optString("code")
+        if (response.statusCode == 403 && (code == OrderError.KID_ACKNOWLEDGEMENT_REQUIRED || code == OrderError.DISCLOSURE_TOKEN_INVALID)) {
+            parseDisclosure(body.optJSONObject("disclosure"), order)?.let {
+                throw OrderError(OrderError.Kind.KID_REQUIRED, 403, code, body.optString("requestId"), body.optString("error"), it)
+            }
+        }
         val kind = if (response.statusCode == 400 || response.statusCode == 422) OrderError.Kind.INVALID else OrderError.Kind.REJECTED
         throw OrderError(kind, response.statusCode, body.optString("code"), body.optString("requestId"), body.optString("error"))
+    }
+
+    private fun parseDisclosure(json: JSONObject?, order: OrderRequest): KidDisclosure? {
+        if (json == null || json.optString("isin") != order.isin) return null
+        val token = json.optString("token")
+        val kidVersion = json.optString("kidVersion")
+        if (token.isEmpty() || kidVersion.isEmpty()) return null
+        return KidDisclosure(
+            issuedFor = order,
+            fundName = json.optString("fundName"),
+            kidVersion = kidVersion,
+            documentTitle = json.optString("documentTitle"),
+            riskIndicator = json.optInt("riskIndicator"),
+            costsSummary = json.optString("costsSummary"),
+            token = token,
+        )
     }
 
     private fun get(path: String): String {
