@@ -3,8 +3,10 @@ package com.lloyds.wealth.demo.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CreditCard
@@ -27,6 +30,8 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
@@ -47,6 +52,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
@@ -55,8 +61,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lloyds.wealth.demo.core.Fund
+import com.lloyds.wealth.demo.core.KidDisclosure
 import com.lloyds.wealth.demo.core.Money
 import com.lloyds.wealth.demo.core.OrderError
+import com.lloyds.wealth.demo.core.OrderRequest
 import com.lloyds.wealth.demo.core.OrderService
 import com.lloyds.wealth.demo.core.PlacedOrder
 import com.lloyds.wealth.demo.core.Portfolio
@@ -82,6 +90,15 @@ private data class OrderUiState(
     val error: OrderError? = null,
     val invalid: String? = null,
     val incident: String? = null,
+    val kid: KidUiState? = null,
+)
+
+/** "Before you invest" sheet (CTL-WM-207). [disclosure] is always the one issued by the latest 403 for this order. */
+private data class KidUiState(
+    val disclosure: KidDisclosure,
+    val acknowledged: Boolean = false,
+    val expired: Boolean = false,
+    val busy: Boolean = false,
 )
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -110,19 +127,20 @@ fun LloydsWealthApp(service: OrderService, reporter: FailureReporter, config: Re
         }
     }
 
-    val confirm: () -> Unit = confirm@{
-        val current = portfolio ?: return@confirm
-        val order = current.readyToInvest
-        orderState = OrderUiState(busy = true)
+    val submit: (OrderRequest, KidDisclosure?) -> Unit = { order, acknowledged ->
         scope.launch {
             try {
-                placed = withContext(Dispatchers.IO) { service.placeOrder(order) }
+                placed = withContext(Dispatchers.IO) { service.placeOrder(order, acknowledged) }
                 orderState = OrderUiState()
                 route = Route.Placed
             } catch (error: OrderError) {
                 when (error.kind) {
+                    OrderError.Kind.KID_REQUIRED -> orderState = OrderUiState(kid = KidUiState(error.disclosure!!, expired = error.isDisclosureInvalid))
                     OrderError.Kind.INVALID -> orderState = OrderUiState(invalid = error.message)
-                    OrderError.Kind.UNAVAILABLE -> { orderState = OrderUiState(); toast = "No connection. Try again." }
+                    OrderError.Kind.UNAVAILABLE -> {
+                        orderState = orderState.copy(busy = false, kid = orderState.kid?.copy(busy = false))
+                        toast = "No connection. Try again."
+                    }
                     OrderError.Kind.REJECTED -> {
                         orderState = OrderUiState(error = error)
                         val outcome = withContext(Dispatchers.IO) { reporter.report(error, order) }
@@ -133,6 +151,16 @@ fun LloydsWealthApp(service: OrderService, reporter: FailureReporter, config: Re
                 }
             }
         }
+    }
+    val confirm: () -> Unit = confirm@{
+        val current = portfolio ?: return@confirm
+        orderState = OrderUiState(busy = true)
+        submit(current.readyToInvest, null)
+    }
+    val confirmKid: () -> Unit = confirmKid@{
+        val kid = orderState.kid?.takeIf { it.acknowledged && !it.busy } ?: return@confirmKid
+        orderState = orderState.copy(kid = kid.copy(busy = true))
+        submit(kid.disclosure.order, kid.disclosure)
     }
 
     Box(
@@ -149,6 +177,9 @@ fun LloydsWealthApp(service: OrderService, reporter: FailureReporter, config: Re
                 onConfirm = confirm,
                 onBack = { route = Route.Tabs; orderState = OrderUiState() },
                 onDismiss = { orderState = OrderUiState() },
+                onKidAcknowledge = { ticked -> orderState.kid?.let { orderState = orderState.copy(kid = it.copy(acknowledged = ticked)) } },
+                onKidConfirm = confirmKid,
+                onKidCancel = { if (orderState.kid?.busy != true) orderState = OrderUiState() },
             )
             route == Route.Placed -> OrderPlacedScreen(placed!!) { route = Route.Tabs; tab = Tab.Home }
             else -> Column(Modifier.fillMaxSize()) {
@@ -224,8 +255,8 @@ private fun SecondaryButton(text: String, tag: String, modifier: Modifier = Modi
 }
 
 @Composable
-private fun LinkButton(text: String, tag: String, modifier: Modifier = Modifier.fillMaxWidth(), onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = modifier.testTag(tag)) { Text(text, fontWeight = FontWeight.Bold, color = LW.Brand, fontSize = 16.sp) }
+private fun LinkButton(text: String, tag: String, modifier: Modifier = Modifier.fillMaxWidth(), onClick: () -> Unit, enabled: Boolean = true) {
+    TextButton(onClick = onClick, enabled = enabled, modifier = modifier.testTag(tag)) { Text(text, fontWeight = FontWeight.Bold, color = LW.Brand, fontSize = 16.sp) }
 }
 
 @Composable
@@ -414,56 +445,111 @@ private fun ReviewOrderScreen(
     onConfirm: () -> Unit,
     onBack: () -> Unit,
     onDismiss: () -> Unit,
+    onKidAcknowledge: (Boolean) -> Unit,
+    onKidConfirm: () -> Unit,
+    onKidCancel: () -> Unit,
 ) {
     val ready = portfolio.readyToInvest
     val fund = funds.first { it.isin == ready.isin }
     val account = portfolio.accounts.first { it.id == ready.accountId }
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 12.dp, vertical = 14.dp)) {
-            Text("‹ Home", color = LW.Brand, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.align(Alignment.CenterStart).clickable(onClick = onBack).testTag("back"))
-            Text("Review order", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = LW.Ink, modifier = Modifier.align(Alignment.Center))
-        }
-        HorizontalDivider(color = LW.Line)
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Card {
-                Text("You're buying", color = LW.Soft, fontSize = 13.sp)
-                Text(fund.name, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = LW.Ink)
-                Text("${fund.shareClass} · ${fund.isin}", color = LW.Soft, fontSize = 13.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-                    listOf("Risk ${fund.riskIndicator} of 7", "OCF ${"%.2f".format(fund.ocfPct)}%").forEach {
-                        Text(it, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = LW.Ink,
-                            modifier = Modifier.background(LW.Page, RoundedCornerShape(999.dp)).padding(horizontal = 10.dp, vertical = 4.dp))
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 12.dp, vertical = 14.dp)) {
+                Text("‹ Home", color = LW.Brand, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.align(Alignment.CenterStart).clickable(onClick = onBack).testTag("back"))
+                Text("Review order", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = LW.Ink, modifier = Modifier.align(Alignment.Center))
+            }
+            HorizontalDivider(color = LW.Line)
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Card {
+                    Text("You're buying", color = LW.Soft, fontSize = 13.sp)
+                    Text(fund.name, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = LW.Ink)
+                    Text("${fund.shareClass} · ${fund.isin}", color = LW.Soft, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                        listOf("Risk ${fund.riskIndicator} of 7", "OCF ${"%.2f".format(fund.ocfPct)}%").forEach {
+                            Text(it, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = LW.Ink,
+                                modifier = Modifier.background(LW.Page, RoundedCornerShape(999.dp)).padding(horizontal = 10.dp, vertical = 4.dp))
+                        }
                     }
                 }
-            }
-            Card(list = true) {
-                KeyValue("From", "${account.name} (${account.id})")
-                KeyValue("Amount", Money.gbp(ready.amountPence), tag = "order-amount")
-                KeyValue("Indicative price", "${"%.2f".format(fund.pricePence)}p")
-                KeyValue("Estimated units", Money.units(Money.estimatedUnits(ready.amountPence, fund.pricePence)))
-                KeyValue("Dealing charge", "£0.00")
-                KeyValue("Settlement", "T+3", divider = false)
-            }
-            Text("Orders are forward priced at the 12:00 UK valuation point. The value of investments can fall as well as rise.", color = LW.Soft, fontSize = 11.sp)
-            state.error?.let { error ->
-                Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LW.RedBg).padding(16.dp).testTag("order-error"),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text("We couldn't place your order", color = LW.Red, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text("Please try again later or contact your relationship manager.", fontSize = 14.sp, color = LW.Ink)
-                    Text(error.reference, color = LW.Red, fontFamily = FontFamily.Monospace, fontSize = 12.sp, modifier = Modifier.testTag("order-error-ref"))
-                    state.incident?.let { Text("Incident $it", color = LW.Soft, fontSize = 13.sp, modifier = Modifier.testTag("incident-ref")) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SecondaryButton("Retry", "retry", Modifier.weight(1f), onConfirm)
-                        LinkButton("Dismiss", "dismiss", Modifier.weight(1f), onDismiss)
+                Card(list = true) {
+                    KeyValue("From", "${account.name} (${account.id})")
+                    KeyValue("Amount", Money.gbp(ready.amountPence), tag = "order-amount")
+                    KeyValue("Indicative price", "${"%.2f".format(fund.pricePence)}p")
+                    KeyValue("Estimated units", Money.units(Money.estimatedUnits(ready.amountPence, fund.pricePence)))
+                    KeyValue("Dealing charge", "£0.00")
+                    KeyValue("Settlement", "T+3", divider = false)
+                }
+                Text("Orders are forward priced at the 12:00 UK valuation point. The value of investments can fall as well as rise.", color = LW.Soft, fontSize = 11.sp)
+                state.error?.let { error ->
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LW.RedBg).padding(16.dp).testTag("order-error"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("We couldn't place your order", color = LW.Red, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Please try again later or contact your relationship manager.", fontSize = 14.sp, color = LW.Ink)
+                        Text(error.reference, color = LW.Red, fontFamily = FontFamily.Monospace, fontSize = 12.sp, modifier = Modifier.testTag("order-error-ref"))
+                        state.incident?.let { Text("Incident $it", color = LW.Soft, fontSize = 13.sp, modifier = Modifier.testTag("incident-ref")) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SecondaryButton("Retry", "retry", Modifier.weight(1f), onConfirm)
+                            LinkButton("Dismiss", "dismiss", Modifier.weight(1f), onDismiss)
+                        }
                     }
                 }
+                state.invalid?.let { Text(it, color = LW.Red, fontSize = 14.sp, modifier = Modifier.testTag("order-invalid")) }
+                PrimaryButton(if (state.busy) "Placing order…" else "Confirm order", "confirm-order", enabled = !state.busy && state.kid == null, onClick = onConfirm)
+                LinkButton("Cancel", "cancel", onClick = onBack)
             }
-            state.invalid?.let { Text(it, color = LW.Red, fontSize = 14.sp, modifier = Modifier.testTag("order-invalid")) }
-            PrimaryButton(if (state.busy) "Placing order…" else "Confirm order", "confirm-order", enabled = !state.busy, onClick = onConfirm)
-            LinkButton("Cancel", "cancel", onClick = onBack)
         }
+        state.kid?.let { KidSheet(it, onKidAcknowledge, onKidConfirm, onKidCancel) }
+    }
+}
+
+@Composable
+private fun BoxScope.KidSheet(kid: KidUiState, onAcknowledge: (Boolean) -> Unit, onConfirm: () -> Unit, onCancel: () -> Unit) {
+    val disclosure = kid.disclosure
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(remember { MutableInteractionSource() }, indication = null) {})
+    Column(
+        Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+            .background(Color.White)
+            .verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp)
+            .testTag("kid-sheet"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(Modifier.align(Alignment.CenterHorizontally).size(width = 40.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(LW.Line))
+        Text("Before you invest", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = LW.Ink)
+        Text("Please read the Key Information Document for ${disclosure.fundName} before you place this order.", fontSize = 14.sp, color = LW.Ink)
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LW.Page).padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("📄", fontSize = 22.sp)
+            Column {
+                Text(disclosure.documentTitle, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = LW.Ink, modifier = Modifier.testTag("kid-document"))
+                Text("Version ${disclosure.kidVersion}", color = LW.Soft, fontSize = 13.sp, modifier = Modifier.testTag("kid-version"))
+            }
+        }
+        Text("Risk indicator ${disclosure.riskIndicator} of 7 · ${disclosure.costsSummary}", color = LW.Soft, fontSize = 13.sp)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .toggleable(value = kid.acknowledged, enabled = !kid.busy, role = Role.Checkbox, onValueChange = onAcknowledge)
+                .testTag("kid-acknowledge"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = kid.acknowledged, onCheckedChange = null, colors = CheckboxDefaults.colors(checkedColor = LW.Brand))
+            Spacer(Modifier.width(10.dp))
+            Text("I have read the Key Information Document", fontSize = 14.sp, color = LW.Ink)
+        }
+        if (kid.expired) {
+            Text("This document has been updated or has expired. Please review it again.", color = LW.Red, fontSize = 14.sp, modifier = Modifier.testTag("kid-error"))
+        }
+        PrimaryButton("Confirm and invest", "kid-confirm", enabled = kid.acknowledged && !kid.busy, onClick = onConfirm)
+        LinkButton("Cancel", "kid-cancel", enabled = !kid.busy, onClick = onCancel)
     }
 }
 
