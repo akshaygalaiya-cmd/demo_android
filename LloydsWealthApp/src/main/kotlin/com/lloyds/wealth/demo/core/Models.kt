@@ -31,6 +31,20 @@ data class Payment(val id: String, val payee: String, val date: String, val amou
 
 data class OrderRequest(val accountId: String, val isin: String, val amountPence: Long)
 
+/**
+ * KID disclosure issued by the orders API (CTL-WM-207) for exactly one [order]. Its single-use [token] may only be
+ * sent back with that identical order.
+ */
+data class KidDisclosure(
+    val order: OrderRequest,
+    val fundName: String,
+    val kidVersion: String,
+    val documentTitle: String,
+    val riskIndicator: Int,
+    val costsSummary: String,
+    val token: String,
+)
+
 data class Portfolio(
     val client: Client,
     val totalWealthPence: Long,
