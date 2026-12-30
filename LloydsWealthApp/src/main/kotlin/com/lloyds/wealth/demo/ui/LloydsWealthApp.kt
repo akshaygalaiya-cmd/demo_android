@@ -179,7 +179,7 @@ fun LloydsWealthApp(service: OrderService, reporter: FailureReporter, config: Re
                 onDismiss = { orderState = OrderUiState() },
                 onKidAcknowledge = { ticked -> orderState.kid?.let { orderState = orderState.copy(kid = it.copy(acknowledged = ticked)) } },
                 onKidConfirm = confirmKid,
-                onKidCancel = { orderState = OrderUiState() },
+                onKidCancel = { if (orderState.kid?.busy != true) orderState = OrderUiState() },
             )
             route == Route.Placed -> OrderPlacedScreen(placed!!) { route = Route.Tabs; tab = Tab.Home }
             else -> Column(Modifier.fillMaxSize()) {
@@ -255,8 +255,8 @@ private fun SecondaryButton(text: String, tag: String, modifier: Modifier = Modi
 }
 
 @Composable
-private fun LinkButton(text: String, tag: String, modifier: Modifier = Modifier.fillMaxWidth(), onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = modifier.testTag(tag)) { Text(text, fontWeight = FontWeight.Bold, color = LW.Brand, fontSize = 16.sp) }
+private fun LinkButton(text: String, tag: String, modifier: Modifier = Modifier.fillMaxWidth(), onClick: () -> Unit, enabled: Boolean = true) {
+    TextButton(onClick = onClick, enabled = enabled, modifier = modifier.testTag(tag)) { Text(text, fontWeight = FontWeight.Bold, color = LW.Brand, fontSize = 16.sp) }
 }
 
 @Composable
@@ -549,7 +549,7 @@ private fun BoxScope.KidSheet(kid: KidUiState, onAcknowledge: (Boolean) -> Unit,
             Text("This document has been updated or has expired. Please review it again.", color = LW.Red, fontSize = 14.sp, modifier = Modifier.testTag("kid-error"))
         }
         PrimaryButton("Confirm and invest", "kid-confirm", enabled = kid.acknowledged && !kid.busy, onClick = onConfirm)
-        LinkButton("Cancel", "kid-cancel", onClick = onCancel)
+        LinkButton("Cancel", "kid-cancel", enabled = !kid.busy, onClick = onCancel)
     }
 }
 
